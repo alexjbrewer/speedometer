@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0d10">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>Speedometer</title>
 <meta name="claude:search" content="A phone speedometer that reads the car's speed from GPS. Shows the speed as large digits or as a needle on a dial, on a dark screen. A calibration button matches the reading to the car's own dashboard speedometer.">
 <style>
@@ -61,6 +67,7 @@ svg.dial{width:min(96vw,100%);height:min(96vw,100%);max-height:100%;aspect-ratio
       <button id="mDigital" aria-pressed="true">Digital</button>
       <button id="mDial" aria-pressed="false">Dial</button>
     </div>
+    <button id="installBtn" hidden>Install app</button>
     <div class="adj">Adjustment <b id="adjText">0%</b></div>
   </div>
 
@@ -321,6 +328,18 @@ $('adjUp').addEventListener('click', () => nudge(0.005));
 $('adjReset').addEventListener('click', () => { factor = 1; store.set('factor', 1); render(); });
 $('calClose').addEventListener('click', () => { $('calBox').hidden = true; });
 $('stage').addEventListener('click', () => { if(started) lockScreen(); });
+
+/* ---------- install as an app ---------- */
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('installBtn').hidden = false; });
+window.addEventListener('appinstalled', () => { installEvt = null; $('installBtn').hidden = true; });
+$('installBtn').addEventListener('click', async () => {
+  if(!installEvt) return;
+  installEvt.prompt();
+  try{ await installEvt.userChoice; }catch(e){}
+  installEvt = null; $('installBtn').hidden = true;
+});
+if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(() => {}); }
 
 setMode(mode);
 render();
