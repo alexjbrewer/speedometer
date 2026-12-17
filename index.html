@@ -180,7 +180,7 @@ function render(){
 function setMode(m){
   mode = m; store.set('mode', m);
   $('digital').hidden = m !== 'digital';
-  $('dial').hidden = m !== 'dial';
+  $('dial').toggleAttribute('hidden', m !== 'dial');   // SVG has no .hidden property
   $('mDigital').setAttribute('aria-pressed', m === 'digital');
   $('mDial').setAttribute('aria-pressed', m === 'dial');
 }
