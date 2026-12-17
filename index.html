@@ -38,7 +38,7 @@ svg.dial{width:min(96vw,100%);height:min(96vw,100%);max-height:100%;aspect-ratio
 .dial .lbl{font-size:17px;font-weight:600}
 .dial .dnum{font-size:58px;font-weight:700;font-variant-numeric:tabular-nums}
 .dial .dunit{font-size:15px;fill:var(--dim)}
-#needle{transition:transform .7s cubic-bezier(.3,.7,.4,1);transform-origin:150px 150px}
+#needle{transform-origin:150px 150px}
 .bottom{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .status{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:15px;flex:1 1 200px}
 .dot{width:11px;height:11px;border-radius:50%;background:var(--dim);flex:none}
@@ -57,7 +57,6 @@ svg.dial{width:min(96vw,100%);height:min(96vw,100%);max-height:100%;aspect-ratio
 .msg{color:var(--warn);min-height:1.4em;font-size:15px}
 .small{font-size:14px;color:var(--dim)}
 @media (orientation:landscape) and (max-height:500px){.num{font-size:min(30vw,62vh)}.unit{font-size:5vh}}
-@media (prefers-reduced-motion:reduce){#needle{transition:none}}
 </style>
 </head>
 <body>
@@ -148,6 +147,8 @@ if(!(factor > 0.75 && factor < 1.25)) factor = 1;
 
 let started = false, watchId = null, wake = null;
 let ema = null, last = null, lastFixAt = 0, acc = null, recent = [], captured = null;
+let emaAt = 0, trend = 0;                 // filtered GPS speed, when it was set, and its rate of change (km/h per s)
+let disp = null, shownInt = null, needleDeg = null, lastFrame = 0;
 
 /* ---------- dial drawing ---------- */
 const ang = v => -135 + 270 * Math.min(Math.max(v, 0), MAX) / MAX;
@@ -166,21 +167,40 @@ const pt = (a, r) => { const t = a * Math.PI / 180; return [150 + r * Math.sin(t
 })();
 
 /* ---------- display ---------- */
-function shownSpeed(){
+// Between GPS fixes (about one a second), carry the speed on along its recent trend
+// for up to a second, so the reading moves smoothly instead of jumping once a second.
+function targetSpeed(now){
   if(ema === null) return null;
-  const v = ema * factor;
-  return v < ZERO_BELOW ? 0 : v;
+  const h = Math.min(Math.max((now - emaAt) / 1000, 0), 1);
+  return Math.max(0, ema + trend * h * 0.6);
+}
+function draw(){
+  let v = disp === null ? null : disp * factor;
+  if(v !== null && v < ZERO_BELOW) v = 0;
+  // Change the digits only when the speed has really moved, so they don't flicker between two numbers.
+  if(v === null) shownInt = null;
+  else if(shownInt === null || Math.abs(v - shownInt) >= 0.7) shownInt = Math.round(v);
+  const txt = shownInt === null ? '--' : String(shownInt);
+  if($('num').textContent !== txt){ $('num').textContent = txt; $('dnum').textContent = txt; }
+  const deg = ang(v || 0);
+  if(needleDeg === null || Math.abs(deg - needleDeg) > 0.05){ needleDeg = deg; $('needle').style.transform = `rotate(${deg}deg)`; }
+}
+function frame(ts){
+  const tgt = targetSpeed(Date.now());
+  const dt = lastFrame ? Math.min(0.1, (ts - lastFrame) / 1000) : 0.016;
+  lastFrame = ts;
+  if(tgt === null) disp = null;
+  else disp = disp === null ? tgt : disp + (tgt - disp) * Math.min(1, dt * 10);
+  draw();
+  requestAnimationFrame(frame);
 }
 function fmtPct(f){
   const p = Math.round((f - 1) * 1000) / 10;
   return (p > 0 ? '+' : p < 0 ? '−' : '') + Math.abs(p).toFixed(Math.abs(p) % 1 ? 1 : 0) + '%';
 }
 function render(){
-  const v = shownSpeed();
-  const txt = v === null ? '--' : String(Math.round(v));
-  $('num').textContent = txt;
-  $('dnum').textContent = txt;
-  $('needle').style.transform = `rotate(${ang(v || 0)}deg)`;
+  shownInt = null;
+  draw();
   $('adjText').textContent = fmtPct(factor);
   $('adjText2').textContent = fmtPct(factor);
 }
@@ -206,9 +226,9 @@ function dist(a, b){
 function onFix(p){
   const c = p.coords, now = Date.now(), t = p.timestamp || now;
   const here = { lat: c.latitude, lon: c.longitude, t };
-  let raw = null;
+  let raw = null, doppler = false;
   if(c.speed !== null && c.speed !== undefined && isFinite(c.speed) && c.speed >= 0){
-    raw = c.speed * 3.6;
+    raw = c.speed * 3.6; doppler = true;
   } else if(last){
     const dt = (t - last.t) / 1000;
     if(dt >= 0.5 && dt <= 10 && c.accuracy <= 35){
@@ -218,12 +238,23 @@ function onFix(p){
   }
   last = here; lastFixAt = now; acc = c.accuracy;
   if(raw !== null && raw < 300){
-    ema = ema === null ? raw : ema + 0.6 * (raw - ema);
+    // The phone's own speed reading is already smooth, so follow it closely.
+    // Speed worked out from position changes is noisier, so smooth it more.
+    const prev = ema, prevAt = emaAt;
+    ema = ema === null ? raw : ema + (doppler ? 0.85 : 0.5) * (raw - ema);
+    emaAt = now;
+    if(prev !== null){
+      const dt = (now - prevAt) / 1000;
+      if(dt > 0.2 && dt < 3){
+        const a = Math.max(-15, Math.min(15, (ema - prev) / dt));
+        trend = a;
+      } else trend = 0;
+    }
+    if(ema < ZERO_BELOW) trend = 0;
     recent.push({ t: now, v: raw });
   }
   recent = recent.filter(r => now - r.t < 3500);
   $('stage').classList.remove('stale');
-  render();
   updateStatus();
 }
 function updateStatus(){
@@ -233,7 +264,8 @@ function updateStatus(){
   if(age > 5000){
     setStatus('GPS signal lost, waiting…', 'bad');
     $('stage').classList.add('stale');
-    if(age > 12000){ ema = null; render(); }
+    if(age > 12000){ ema = null; trend = 0; }
+    else if(age > 2000) trend = 0;
     return;
   }
   const a = Math.round(acc);
@@ -339,10 +371,17 @@ $('installBtn').addEventListener('click', async () => {
   try{ await installEvt.userChoice; }catch(e){}
   installEvt = null; $('installBtn').hidden = true;
 });
-if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(() => {}); }
+if('serviceWorker' in navigator){
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  // When an update takes over, reload once so the new version shows straight away.
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if(hadController && !reloaded){ reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 
 setMode(mode);
 render();
+requestAnimationFrame(frame);
 
 // Start straight away if location was allowed on an earlier visit.
 if(navigator.permissions && navigator.permissions.query){
