@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d10">
+<title>Speedometer</title>
+<meta name="claude:search" content="A phone speedometer that reads the car's speed from GPS. Shows the speed as large digits or as a needle on a dial, on a dark screen. A calibration button matches the reading to the car's own dashboard speedometer.">
+<style>
+:root{color-scheme:dark;--bg:#0b0d10;--panel:#171b21;--line:#2a3038;--ink:#f4f6f8;--dim:#8b95a1;--accent:#ff4a3d;--ok:#5fd38d;--warn:#ffb347}
+[hidden]{display:none!important}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Roboto,"Segoe UI",system-ui,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent;user-select:none}
+.app{height:100dvh;display:grid;grid-template-rows:auto 1fr auto;padding:max(12px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));gap:8px}
+button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px;min-height:48px;padding:0 16px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid #7fb4ff;outline-offset:2px}
+button:active{filter:brightness(1.3)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:3px}
+.seg button{border:0;background:none;min-height:42px;border-radius:9px;color:var(--dim);font-weight:600}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.adj{color:var(--dim);font-size:15px}
+.adj b{color:var(--ink);font-weight:600}
+.stage{display:grid;place-items:center;overflow:hidden;position:relative}
+.digital{text-align:center;line-height:.85}
+.num{font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.04em;font-size:min(52vw,58vh)}
+.unit{font-size:min(7vw,6vh);color:var(--dim);margin-top:.4em;letter-spacing:.02em}
+.stale .num,.stale .dnum,.stale #needle{opacity:.35}
+svg.dial{width:min(96vw,100%);height:min(96vw,100%);max-height:100%;aspect-ratio:1}
+.dial text{fill:var(--ink);font-family:inherit}
+.dial .lbl{font-size:17px;font-weight:600}
+.dial .dnum{font-size:58px;font-weight:700;font-variant-numeric:tabular-nums}
+.dial .dunit{font-size:15px;fill:var(--dim)}
+#needle{transition:transform .7s cubic-bezier(.3,.7,.4,1);transform-origin:150px 150px}
+.bottom{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.status{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:15px;flex:1 1 200px}
+.dot{width:11px;height:11px;border-radius:50%;background:var(--dim);flex:none}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--accent)}
+.primary{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:700}
+.overlay{position:fixed;inset:0;background:rgba(5,6,8,.86);display:grid;place-items:center;padding:20px;z-index:5}
+.overlay[hidden]{display:none}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px;width:min(440px,100%);max-height:100%;overflow:auto}
+.card h2{margin:0 0 8px;font-size:22px}
+.card p{margin:0 0 14px;color:#c7cdd4}
+.card .row{display:flex;gap:10px;flex-wrap:wrap}
+.card .row button{flex:1 1 120px}
+.step{display:grid;grid-template-columns:64px 1fr 64px;gap:10px;align-items:center;margin:6px 0 16px}
+.step button{font-size:28px;font-weight:700;min-height:64px;padding:0}
+.step input{width:100%;font:700 44px/1 inherit;text-align:center;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:8px 0;font-variant-numeric:tabular-nums}
+.msg{color:var(--warn);min-height:1.4em;font-size:15px}
+.small{font-size:14px;color:var(--dim)}
+@media (orientation:landscape) and (max-height:500px){.num{font-size:min(30vw,62vh)}.unit{font-size:5vh}}
+@media (prefers-reduced-motion:reduce){#needle{transition:none}}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <div class="top">
+    <div class="seg" role="group" aria-label="Display style">
+      <button id="mDigital" aria-pressed="true">Digital</button>
+      <button id="mDial" aria-pressed="false">Dial</button>
+    </div>
+    <div class="adj">Adjustment <b id="adjText">0%</b></div>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="digital" id="digital">
+      <div class="num" id="num">--</div>
+      <div class="unit">km/h</div>
+    </div>
+    <svg class="dial" id="dial" viewBox="0 0 300 300" hidden aria-label="Speed dial">
+      <g id="ticks"></g>
+      <text class="dnum" id="dnum" x="150" y="218" text-anchor="middle">--</text>
+      <text class="dunit" x="150" y="240" text-anchor="middle">km/h</text>
+      <g id="needle">
+        <polygon points="146,156 154,156 151.2,40 148.8,40" fill="#ff4a3d"/>
+      </g>
+      <circle cx="150" cy="150" r="11" fill="#ff4a3d"/>
+      <circle cx="150" cy="150" r="4" fill="#0b0d10"/>
+    </svg>
+  </div>
+
+  <div class="bottom">
+    <div class="status"><span class="dot" id="dot"></span><span id="statusText">Not started</span></div>
+    <button class="primary" id="calBtn">Match dashboard</button>
+  </div>
+</div>
+
+<div class="overlay" id="startBox">
+  <div class="card">
+    <h2>Speedometer</h2>
+    <p>This uses your phone's GPS to show the car's speed. Allow location when Chrome asks, and keep this page open on screen while you drive.</p>
+    <p class="msg" id="startMsg"></p>
+    <div class="row"><button class="primary" id="startBtn">Start</button></div>
+  </div>
+</div>
+
+<div class="overlay" id="calBox" hidden>
+  <div class="card">
+    <h2>Match the dashboard</h2>
+    <div id="calCapture">
+      <p>Hold a steady speed (40 km/h or more works best). Look at the dashboard, then tap the button at the same moment.</p>
+      <p class="msg" id="calMsg"></p>
+      <div class="row"><button class="primary" id="captureBtn">Dashboard shows this now</button></div>
+    </div>
+    <div id="calEnter" hidden>
+      <p>GPS speed when you tapped: <b id="capVal">0</b> km/h. What did the dashboard show?</p>
+      <div class="step">
+        <button id="dashMinus" aria-label="One less">−</button>
+        <input id="dashIn" type="number" inputmode="numeric" min="1" max="200" aria-label="Dashboard speed">
+        <button id="dashPlus" aria-label="One more">+</button>
+      </div>
+      <p class="msg" id="enterMsg"></p>
+      <div class="row"><button class="primary" id="saveBtn">Save</button></div>
+    </div>
+    <p class="small" style="margin-top:16px">Fine tune the adjustment by hand:</p>
+    <div class="row">
+      <button id="adjDown">−0.5%</button>
+      <button id="adjUp">+0.5%</button>
+      <button id="adjReset">Reset</button>
+    </div>
+    <p class="small" style="margin:14px 0 10px">Current adjustment: <b id="adjText2">0%</b></p>
+    <div class="row"><button id="calClose">Done</button></div>
+  </div>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem('speedo.' + k); return v === null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem('speedo.' + k, JSON.stringify(v)); }catch(e){} }
+};
+
+const MAX = 120;          // top of the dial, km/h
+const ZERO_BELOW = 2;     // show 0 below this, km/h
+let mode = store.get('mode', 'digital');
+let factor = Number(store.get('factor', 1));
+if(!(factor > 0.75 && factor < 1.25)) factor = 1;
+
+let started = false, watchId = null, wake = null;
+let ema = null, last = null, lastFixAt = 0, acc = null, recent = [], captured = null;
+
+/* ---------- dial drawing ---------- */
+const ang = v => -135 + 270 * Math.min(Math.max(v, 0), MAX) / MAX;
+const pt = (a, r) => { const t = a * Math.PI / 180; return [150 + r * Math.sin(t), 150 - r * Math.cos(t)]; };
+(function drawDial(){
+  const parts = [];
+  const [x1, y1] = pt(-135, 136), [x2, y2] = pt(135, 136);
+  parts.push(`<path d="M${x1} ${y1} A136 136 0 1 1 ${x2} ${y2}" fill="none" stroke="#2a3038" stroke-width="3"/>`);
+  for(let v = 0; v <= MAX; v += 5){
+    const a = ang(v), major = v % 10 === 0;
+    const [ax, ay] = pt(a, 134), [bx, by] = pt(a, major ? 116 : 124);
+    parts.push(`<line x1="${ax}" y1="${ay}" x2="${bx}" y2="${by}" stroke="${major ? '#f4f6f8' : '#6b7480'}" stroke-width="${major ? 3 : 1.5}" stroke-linecap="round"/>`);
+    if(v % 20 === 0){ const [tx, ty] = pt(a, 99); parts.push(`<text class="lbl" x="${tx}" y="${ty + 6}" text-anchor="middle">${v}</text>`); }
+  }
+  $('ticks').innerHTML = parts.join('');
+})();
+
+/* ---------- display ---------- */
+function shownSpeed(){
+  if(ema === null) return null;
+  const v = ema * factor;
+  return v < ZERO_BELOW ? 0 : v;
+}
+function fmtPct(f){
+  const p = Math.round((f - 1) * 1000) / 10;
+  return (p > 0 ? '+' : p < 0 ? '−' : '') + Math.abs(p).toFixed(Math.abs(p) % 1 ? 1 : 0) + '%';
+}
+function render(){
+  const v = shownSpeed();
+  const txt = v === null ? '--' : String(Math.round(v));
+  $('num').textContent = txt;
+  $('dnum').textContent = txt;
+  $('needle').style.transform = `rotate(${ang(v || 0)}deg)`;
+  $('adjText').textContent = fmtPct(factor);
+  $('adjText2').textContent = fmtPct(factor);
+}
+function setMode(m){
+  mode = m; store.set('mode', m);
+  $('digital').hidden = m !== 'digital';
+  $('dial').hidden = m !== 'dial';
+  $('mDigital').setAttribute('aria-pressed', m === 'digital');
+  $('mDial').setAttribute('aria-pressed', m === 'dial');
+}
+function setStatus(text, level){
+  $('statusText').textContent = text;
+  $('dot').className = 'dot ' + (level || '');
+}
+
+/* ---------- GPS ---------- */
+function dist(a, b){
+  const R = 6371000, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function onFix(p){
+  const c = p.coords, now = Date.now(), t = p.timestamp || now;
+  const here = { lat: c.latitude, lon: c.longitude, t };
+  let raw = null;
+  if(c.speed !== null && c.speed !== undefined && isFinite(c.speed) && c.speed >= 0){
+    raw = c.speed * 3.6;
+  } else if(last){
+    const dt = (t - last.t) / 1000;
+    if(dt >= 0.5 && dt <= 10 && c.accuracy <= 35){
+      const d = dist(last, here);
+      raw = d < 1.5 ? 0 : d / dt * 3.6;
+    }
+  }
+  last = here; lastFixAt = now; acc = c.accuracy;
+  if(raw !== null && raw < 300){
+    ema = ema === null ? raw : ema + 0.6 * (raw - ema);
+    recent.push({ t: now, v: raw });
+  }
+  recent = recent.filter(r => now - r.t < 3500);
+  $('stage').classList.remove('stale');
+  render();
+  updateStatus();
+}
+function updateStatus(){
+  if(!started) return;
+  const age = Date.now() - lastFixAt;
+  if(!lastFixAt){ setStatus('Waiting for GPS…', 'warn'); return; }
+  if(age > 5000){
+    setStatus('GPS signal lost, waiting…', 'bad');
+    $('stage').classList.add('stale');
+    if(age > 12000){ ema = null; render(); }
+    return;
+  }
+  const a = Math.round(acc);
+  if(acc > 30) setStatus(`Weak GPS (±${a} m)`, 'warn');
+  else setStatus(`GPS good (±${a} m)`, 'ok');
+}
+function onErr(e){
+  if(e.code === 1){
+    stop();
+    const framed = window.top !== window;
+    $('startMsg').textContent = framed
+      ? 'Location is blocked inside this frame. Open the page directly in Chrome.'
+      : 'Location is blocked for this page. In Chrome, tap the icon left of the address, allow Location, then tap Start.';
+    $('startBox').hidden = false;
+    setStatus('Location blocked', 'bad');
+  } else if(e.code === 2){
+    setStatus('No location yet. Check location is on.', 'bad');
+  } else {
+    setStatus('Waiting for GPS…', 'warn');
+  }
+}
+async function lockScreen(){
+  try{
+    if('wakeLock' in navigator && document.visibilityState === 'visible' && !wake){
+      wake = await navigator.wakeLock.request('screen');
+      wake.addEventListener('release', () => { wake = null; });
+    }
+  }catch(e){ wake = null; }
+}
+function start(){
+  if(!('geolocation' in navigator)){ $('startMsg').textContent = 'This browser has no location support.'; return; }
+  if(!window.isSecureContext){ $('startMsg').textContent = 'GPS only works when this page is opened from an https:// address.'; return; }
+  started = true;
+  $('startBox').hidden = true;
+  setStatus('Waiting for GPS…', 'warn');
+  watchId = navigator.geolocation.watchPosition(onFix, onErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+  lockScreen();
+}
+function stop(){
+  started = false;
+  if(watchId !== null){ navigator.geolocation.clearWatch(watchId); watchId = null; }
+}
+setInterval(updateStatus, 1000);
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible' && started) lockScreen(); });
+
+/* ---------- calibration ---------- */
+function openCal(){
+  $('calCapture').hidden = false; $('calEnter').hidden = true;
+  $('calMsg').textContent = ''; $('enterMsg').textContent = '';
+  $('calBox').hidden = false;
+}
+function capture(){
+  const now = Date.now();
+  const pts = recent.filter(r => now - r.t < 3500);
+  if(!started || !pts.length || now - lastFixAt > 5000){ $('calMsg').textContent = 'No GPS speed yet. Wait for a good GPS signal.'; return; }
+  const gps = pts.reduce((s, r) => s + r.v, 0) / pts.length;
+  if(gps < 20){ $('calMsg').textContent = 'Too slow to match accurately. Try again above 30 km/h.'; return; }
+  captured = gps;
+  $('capVal').textContent = gps.toFixed(1);
+  $('dashIn').value = Math.round(gps * factor);
+  $('calCapture').hidden = true; $('calEnter').hidden = false;
+}
+function stepDash(d){
+  const v = Math.round(Number($('dashIn').value) || 0) + d;
+  $('dashIn').value = Math.max(1, Math.min(200, v));
+}
+function saveCal(){
+  const dash = Number($('dashIn').value);
+  if(!captured || !(dash > 0)){ $('enterMsg').textContent = 'Enter the speed the dashboard showed.'; return; }
+  const f = dash / captured;
+  if(f < 0.8 || f > 1.2){ $('enterMsg').textContent = 'That is more than 20% away from GPS. Check the number and try again.'; return; }
+  factor = f; store.set('factor', factor); render();
+  $('calEnter').hidden = true; $('calCapture').hidden = false;
+  $('calMsg').textContent = `Saved. Speeds now show ${fmtPct(factor)} compared with GPS.`;
+}
+function nudge(d){
+  factor = Math.min(1.2, Math.max(0.8, Math.round((factor + d) * 1000) / 1000));
+  store.set('factor', factor); render();
+}
+
+/* ---------- wiring ---------- */
+$('mDigital').addEventListener('click', () => setMode('digital'));
+$('mDial').addEventListener('click', () => setMode('dial'));
+$('startBtn').addEventListener('click', start);
+$('calBtn').addEventListener('click', openCal);
+$('captureBtn').addEventListener('click', capture);
+$('dashMinus').addEventListener('click', () => stepDash(-1));
+$('dashPlus').addEventListener('click', () => stepDash(1));
+$('saveBtn').addEventListener('click', saveCal);
+$('adjDown').addEventListener('click', () => nudge(-0.005));
+$('adjUp').addEventListener('click', () => nudge(0.005));
+$('adjReset').addEventListener('click', () => { factor = 1; store.set('factor', 1); render(); });
+$('calClose').addEventListener('click', () => { $('calBox').hidden = true; });
+$('stage').addEventListener('click', () => { if(started) lockScreen(); });
+
+setMode(mode);
+render();
+
+// Start straight away if location was allowed on an earlier visit.
+if(navigator.permissions && navigator.permissions.query){
+  navigator.permissions.query({ name: 'geolocation' }).then(s => { if(s.state === 'granted') start(); }).catch(() => {});
+}
+}
+</script>
+</body>
+</html>
